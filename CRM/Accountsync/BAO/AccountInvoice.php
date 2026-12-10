@@ -178,15 +178,15 @@ class CRM_Accountsync_BAO_AccountInvoice extends CRM_Accountsync_DAO_AccountInvo
    * @throws \Civi\API\Exception\UnauthorizedException
    */
   public static function completeContributionFromAccountsStatus(): void {
-    $paymentCreateParams = [];
+    $receiptParams = [];
     // Get send receipt override
     switch (Civi::settings()->get('account_sync_send_receipt')) {
       case 'send':
-        $paymentCreateParams['notificationForCompleteOrder'] = TRUE;
+        $receiptParams['notificationForCompleteOrder'] = TRUE;
         break;
 
       case 'do_not_send':
-        $paymentCreateParams['notificationForCompleteOrder'] = FALSE;
+        $receiptParams['notificationForCompleteOrder'] = FALSE;
         break;
 
       case 'no_override':
@@ -209,6 +209,8 @@ class CRM_Accountsync_BAO_AccountInvoice extends CRM_Accountsync_DAO_AccountInvo
     ];
     foreach ($completedAccountInvoices as $completedAccountInvoice) {
       // First, set default/generic payment params
+      $paymentCreateParams = $receiptParams;
+      $paymentGetWhereParams = [];
       $paymentCreateParams['contribution_id'] = $completedAccountInvoice['contribution_id'];
       // @fixme receive_date/total amount should be retrieved from accounts_data otherwise they may not be accurate.
       //   But this requires plugin specific parsing? eg. accounts_data is different for Xero and Quickbooks?
@@ -232,8 +234,7 @@ class CRM_Accountsync_BAO_AccountInvoice extends CRM_Accountsync_DAO_AccountInvo
       else {
         // We should retrieve this from accounts data. But accounts extension has not implemented
         //   AccountInvoice::getAccountsData{plugin} so we have to assume it is completed.
-        $accountsData['invoice_contribution_status_name'] = 'Completed';
-        $paymentGetWhereParams = [];
+        $accountsData = ['invoice_contribution_status_name' => 'Completed'];
       }
 
       try {
