@@ -1,8 +1,9 @@
 <?php
 
-use Civi\Test\Api3TestTrait;
+use Civi\Api4\AccountInvoice;
+use Civi\Api4\Contribution;
 use Civi\Test\CiviEnvBuilder;
-use Civi\Test\ContactTestTrait;
+use Civi\Test\EntityTrait;
 use Civi\Test\HeadlessInterface;
 use Civi\Test\HookInterface;
 use Civi\Test\TransactionalInterface;
@@ -13,8 +14,7 @@ use PHPUnit\Framework\TestCase;
  */
 class CreateAccountInvoiceTest extends TestCase implements HeadlessInterface, HookInterface, TransactionalInterface {
 
-  use Api3TestTrait;
-  use ContactTestTrait;
+  use EntityTrait;
 
   /**
    * Should AccountInvoice writes be sabotaged? Set per test.
@@ -47,11 +47,16 @@ class CreateAccountInvoiceTest extends TestCase implements HeadlessInterface, Ho
     }
   }
 
-  private function createEligibleContribution(int $contactID): array {
-    return $this->callAPISuccess('Contribution', 'create', [
+  private function createEligibleContribution(): array {
+    $contactID = $this->createTestEntity('Contact', [
+      'contact_type' => 'Individual',
+      'first_name' => 'Anthony',
+      'last_name' => 'Anderson',
+    ])['id'];
+    return $this->createTestEntity('Contribution', [
       'contact_id' => $contactID,
-      'financial_type_id' => 'Donation',
-      'contribution_status_id' => 'Completed',
+      'financial_type_id:name' => 'Donation',
+      'contribution_status_id:name' => 'Completed',
       'total_amount' => 100,
       'receive_date' => '2024-01-01 00:00:00',
     ]);
@@ -61,15 +66,14 @@ class CreateAccountInvoiceTest extends TestCase implements HeadlessInterface, Ho
    * A new eligible Contribution gets an AccountInvoice flagged for sync.
    */
   public function testContributionQueuesInvoiceForSync(): void {
-    $contactID = $this->individualCreate();
-    $contribution = $this->createEligibleContribution($contactID);
+    $contribution = $this->createEligibleContribution();
 
-    $accountInvoice = $this->callAPISuccessGetSingle('AccountInvoice', [
-      'contribution_id' => $contribution['id'],
-      'plugin' => 'xero',
-    ]);
+    $accountInvoice = AccountInvoice::get(FALSE)
+      ->addWhere('contribution_id', '=', $contribution['id'])
+      ->addWhere('plugin', '=', 'xero')
+      ->execute()->single();
 
-    $this->assertEquals(1, $accountInvoice['accounts_needs_update']);
+    $this->assertTrue($accountInvoice['accounts_needs_update']);
   }
 
   /**
@@ -78,17 +82,17 @@ class CreateAccountInvoiceTest extends TestCase implements HeadlessInterface, Ho
    * recovered later.
    */
   public function testAccountInvoiceWriteFailureDoesNotLoseTheContribution(): void {
-    $contactID = $this->individualCreate();
     $this->breakAccountInvoiceWrites = TRUE;
-
-    $contribution = $this->createEligibleContribution($contactID);
-
+    $contribution = $this->createEligibleContribution();
     $this->breakAccountInvoiceWrites = FALSE;
-    $persisted = $this->callAPISuccessGetSingle('Contribution', ['id' => $contribution['id']]);
+
+    $persisted = Contribution::get(FALSE)
+      ->addWhere('id', '=', $contribution['id'])
+      ->execute()->single();
     $this->assertEquals(100, $persisted['total_amount']);
-    $this->callAPISuccess('AccountInvoice', 'getcount', [
-      'contribution_id' => $contribution['id'],
-    ], 0);
+    $this->assertCount(0, AccountInvoice::get(FALSE)
+      ->addWhere('contribution_id', '=', $contribution['id'])
+      ->execute());
   }
 
 }
