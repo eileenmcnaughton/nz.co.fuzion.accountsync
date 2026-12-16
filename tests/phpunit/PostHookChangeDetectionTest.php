@@ -1,8 +1,13 @@
 <?php
 
-use Civi\Test\Api3TestTrait;
+use Civi\Api4\AccountContact;
+use Civi\Api4\AccountInvoice;
+use Civi\Api4\Address;
+use Civi\Api4\Contact;
+use Civi\Api4\Contribution;
+use Civi\Api4\Email;
 use Civi\Test\CiviEnvBuilder;
-use Civi\Test\ContactTestTrait;
+use Civi\Test\EntityTrait;
 use Civi\Test\HeadlessInterface;
 use Civi\Test\HookInterface;
 use Civi\Test\TransactionalInterface;
@@ -35,8 +40,7 @@ use PHPUnit\Framework\TestCase;
  */
 class PostHookChangeDetectionTest extends TestCase implements HeadlessInterface, HookInterface, TransactionalInterface {
 
-  use Api3TestTrait;
-  use ContactTestTrait;
+  use EntityTrait;
 
   public function setUpHeadless(): CiviEnvBuilder {
     return \Civi\Test::headless()
@@ -57,6 +61,81 @@ class PostHookChangeDetectionTest extends TestCase implements HeadlessInterface,
   }
 
   /**
+   * Create an individual contact.
+   *
+   * @param array $values
+   * @param string $identifier
+   *
+   * @return int
+   */
+  private function createIndividual(array $values = [], string $identifier = 'individual_0'): int {
+    return (int) $this->createTestEntity('Contact', array_merge([
+      'contact_type' => 'Individual',
+      'first_name' => 'Anthony',
+      'last_name' => 'Anderson',
+    ], $values), $identifier)['id'];
+  }
+
+  /**
+   * Create a primary Home email for the contact.
+   *
+   * @param int $contactID
+   * @param string $email
+   *
+   * @return int
+   */
+  private function createEmail(int $contactID, string $email): int {
+    return (int) $this->createTestEntity('Email', [
+      'contact_id' => $contactID,
+      'email' => $email,
+      'location_type_id:name' => 'Home',
+      'is_primary' => TRUE,
+    ])['id'];
+  }
+
+  /**
+   * Update an Email with only the given values.
+   *
+   * @param int $emailID
+   * @param array $values
+   */
+  private function updateEmail(int $emailID, array $values): void {
+    Email::update(FALSE)
+      ->addWhere('id', '=', $emailID)
+      ->setValues($values)
+      ->execute();
+  }
+
+  /**
+   * Create a primary Home address for the contact.
+   *
+   * @param int $contactID
+   * @param array $values
+   *
+   * @return int
+   */
+  private function createAddress(int $contactID, array $values): int {
+    return (int) $this->createTestEntity('Address', array_merge([
+      'contact_id' => $contactID,
+      'location_type_id:name' => 'Home',
+      'is_primary' => TRUE,
+    ], $values))['id'];
+  }
+
+  /**
+   * Update an Address with only the given values.
+   *
+   * @param int $addressID
+   * @param array $values
+   */
+  private function updateAddress(int $addressID, array $values): void {
+    Address::update(FALSE)
+      ->addWhere('id', '=', $addressID)
+      ->setValues($values)
+      ->execute();
+  }
+
+  /**
    * Create a contact plus an AccountContact row representing a contact
    * that has already been synced and is not currently queued for update.
    *
@@ -66,19 +145,19 @@ class PostHookChangeDetectionTest extends TestCase implements HeadlessInterface,
    *   The AccountContact id.
    */
   private function createSyncedAccountContact(int $contactID): int {
-    $accountContact = $this->callAPISuccess('AccountContact', 'create', [
+    return (int) $this->createTestEntity('AccountContact', [
       'contact_id' => $contactID,
       'plugin' => 'xero',
       'connector_id' => 0,
       'accounts_contact_id' => 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
-      'accounts_needs_update' => 0,
-    ]);
-    return (int) $accountContact['id'];
+      'accounts_needs_update' => FALSE,
+    ])['id'];
   }
 
   private function getAccountsNeedsUpdate(int $accountContactID): int {
-    $accountContact = $this->callAPISuccessGetSingle('AccountContact', ['id' => $accountContactID]);
-    return (int) $accountContact['accounts_needs_update'];
+    return (int) AccountContact::get(FALSE)
+      ->addWhere('id', '=', $accountContactID)
+      ->execute()->single()['accounts_needs_update'];
   }
 
   /**
@@ -87,24 +166,18 @@ class PostHookChangeDetectionTest extends TestCase implements HeadlessInterface,
    * already-synced contact for update.
    */
   public function testEmailNoOpResaveDoesNotFlagContactForUpdate(): void {
-    $contactID = $this->individualCreate();
-    $email = $this->callAPISuccess('Email', 'create', [
-      'contact_id' => $contactID,
-      'email' => 'unchanged@example.org',
-      'location_type_id' => 'Home',
-      'is_primary' => 1,
-    ]);
+    $contactID = $this->createIndividual();
+    $emailID = $this->createEmail($contactID, 'unchanged@example.org');
     $accountContactID = $this->createSyncedAccountContact($contactID);
 
     // Resave with exactly the same values - e.g. a scheduled job that
     // touches the row (bounce processing, etc.) without actually changing
     // anything relevant to accounts sync.
-    $this->callAPISuccess('Email', 'create', [
-      'id' => $email['id'],
+    $this->updateEmail($emailID, [
       'contact_id' => $contactID,
       'email' => 'unchanged@example.org',
-      'location_type_id' => 'Home',
-      'is_primary' => 1,
+      'location_type_id:name' => 'Home',
+      'is_primary' => TRUE,
     ]);
 
     $this->assertEquals(0, $this->getAccountsNeedsUpdate($accountContactID));
@@ -115,21 +188,15 @@ class PostHookChangeDetectionTest extends TestCase implements HeadlessInterface,
    * update, exactly as before this fix.
    */
   public function testEmailRealChangeFlagsContactForUpdate(): void {
-    $contactID = $this->individualCreate();
-    $email = $this->callAPISuccess('Email', 'create', [
-      'contact_id' => $contactID,
-      'email' => 'old@example.org',
-      'location_type_id' => 'Home',
-      'is_primary' => 1,
-    ]);
+    $contactID = $this->createIndividual();
+    $emailID = $this->createEmail($contactID, 'old@example.org');
     $accountContactID = $this->createSyncedAccountContact($contactID);
 
-    $this->callAPISuccess('Email', 'create', [
-      'id' => $email['id'],
+    $this->updateEmail($emailID, [
       'contact_id' => $contactID,
       'email' => 'new@example.org',
-      'location_type_id' => 'Home',
-      'is_primary' => 1,
+      'location_type_id:name' => 'Home',
+      'is_primary' => TRUE,
     ]);
 
     $this->assertEquals(1, $this->getAccountsNeedsUpdate($accountContactID));
@@ -142,25 +209,19 @@ class PostHookChangeDetectionTest extends TestCase implements HeadlessInterface,
    * that can never successfully geocode.
    */
   public function testAddressNoOpResaveDoesNotFlagContactForUpdate(): void {
-    $contactID = $this->individualCreate();
-    $address = $this->callAPISuccess('Address', 'create', [
-      'contact_id' => $contactID,
-      'location_type_id' => 'Home',
-      'is_primary' => 1,
+    $contactID = $this->createIndividual();
+    $addressValues = [
       'street_address' => '123 Test Street',
       'city' => 'Perth',
       'postal_code' => '6000',
-    ]);
+    ];
+    $addressID = $this->createAddress($contactID, $addressValues);
     $accountContactID = $this->createSyncedAccountContact($contactID);
 
-    $this->callAPISuccess('Address', 'create', [
-      'id' => $address['id'],
+    $this->updateAddress($addressID, $addressValues + [
       'contact_id' => $contactID,
-      'location_type_id' => 'Home',
-      'is_primary' => 1,
-      'street_address' => '123 Test Street',
-      'city' => 'Perth',
-      'postal_code' => '6000',
+      'location_type_id:name' => 'Home',
+      'is_primary' => TRUE,
     ]);
 
     $this->assertEquals(0, $this->getAccountsNeedsUpdate($accountContactID));
@@ -171,22 +232,18 @@ class PostHookChangeDetectionTest extends TestCase implements HeadlessInterface,
    * exactly as before this fix.
    */
   public function testAddressRealChangeFlagsContactForUpdate(): void {
-    $contactID = $this->individualCreate();
-    $address = $this->callAPISuccess('Address', 'create', [
-      'contact_id' => $contactID,
-      'location_type_id' => 'Home',
-      'is_primary' => 1,
+    $contactID = $this->createIndividual();
+    $addressID = $this->createAddress($contactID, [
       'street_address' => '123 Test Street',
       'city' => 'Perth',
       'postal_code' => '6000',
     ]);
     $accountContactID = $this->createSyncedAccountContact($contactID);
 
-    $this->callAPISuccess('Address', 'create', [
-      'id' => $address['id'],
+    $this->updateAddress($addressID, [
       'contact_id' => $contactID,
-      'location_type_id' => 'Home',
-      'is_primary' => 1,
+      'location_type_id:name' => 'Home',
+      'is_primary' => TRUE,
       'street_address' => '456 New Street',
       'city' => 'Perth',
       'postal_code' => '6000',
@@ -200,18 +257,19 @@ class PostHookChangeDetectionTest extends TestCase implements HeadlessInterface,
    * name fields) must NOT re-flag an already-synced contact for update.
    */
   public function testContactNoOpResaveDoesNotFlagContactForUpdate(): void {
-    $contactID = $this->individualCreate([
+    $contactID = $this->createIndividual([
       'first_name' => 'Jane',
       'last_name' => 'Citizen',
     ]);
     $accountContactID = $this->createSyncedAccountContact($contactID);
 
-    $this->callAPISuccess('Contact', 'create', [
-      'id' => $contactID,
-      'contact_type' => 'Individual',
-      'first_name' => 'Jane',
-      'last_name' => 'Citizen',
-    ]);
+    Contact::update(FALSE)
+      ->addWhere('id', '=', $contactID)
+      ->setValues([
+        'first_name' => 'Jane',
+        'last_name' => 'Citizen',
+      ])
+      ->execute();
 
     $this->assertEquals(0, $this->getAccountsNeedsUpdate($accountContactID));
   }
@@ -221,18 +279,19 @@ class PostHookChangeDetectionTest extends TestCase implements HeadlessInterface,
    * exactly as before this fix.
    */
   public function testContactRealChangeFlagsContactForUpdate(): void {
-    $contactID = $this->individualCreate([
+    $contactID = $this->createIndividual([
       'first_name' => 'Jane',
       'last_name' => 'Citizen',
     ]);
     $accountContactID = $this->createSyncedAccountContact($contactID);
 
-    $this->callAPISuccess('Contact', 'create', [
-      'id' => $contactID,
-      'contact_type' => 'Individual',
-      'first_name' => 'Janet',
-      'last_name' => 'Citizen',
-    ]);
+    Contact::update(FALSE)
+      ->addWhere('id', '=', $contactID)
+      ->setValues([
+        'first_name' => 'Janet',
+        'last_name' => 'Citizen',
+      ])
+      ->execute();
 
     $this->assertEquals(1, $this->getAccountsNeedsUpdate($accountContactID));
   }
@@ -250,19 +309,13 @@ class PostHookChangeDetectionTest extends TestCase implements HeadlessInterface,
    * for the invoice-side counterpart, which is what CI actually caught.
    */
   public function testEmailNoOpResaveOmittingATrackedFieldDoesNotFlagContactForUpdate(): void {
-    $contactID = $this->individualCreate();
-    $email = $this->callAPISuccess('Email', 'create', [
-      'contact_id' => $contactID,
-      'email' => 'unchanged@example.org',
-      'location_type_id' => 'Home',
-      'is_primary' => 1,
-    ]);
+    $contactID = $this->createIndividual();
+    $emailID = $this->createEmail($contactID, 'unchanged@example.org');
     $accountContactID = $this->createSyncedAccountContact($contactID);
 
     // Deliberately omit is_primary and location_type_id here - a partial
     // update that doesn't touch them, not a change to them.
-    $this->callAPISuccess('Email', 'create', [
-      'id' => $email['id'],
+    $this->updateEmail($emailID, [
       'contact_id' => $contactID,
       'email' => 'unchanged@example.org',
     ]);
@@ -344,14 +397,8 @@ class PostHookChangeDetectionTest extends TestCase implements HeadlessInterface,
    * ordering assumption involved.
    */
   public function testCaptureAndCheckAreScopedToTheirOwnParamsArrayNotSharedState(): void {
-    $contactID = $this->individualCreate();
-    $email = $this->callAPISuccess('Email', 'create', [
-      'contact_id' => $contactID,
-      'email' => 'first@example.org',
-      'location_type_id' => 'Home',
-      'is_primary' => 1,
-    ]);
-    $emailID = (int) $email['id'];
+    $contactID = $this->createIndividual();
+    $emailID = $this->createEmail($contactID, 'first@example.org');
 
     // Two "saves" of the same email id capture into their OWN $params
     // array, exactly as two real overlapping saves each get their own.
@@ -363,8 +410,7 @@ class PostHookChangeDetectionTest extends TestCase implements HeadlessInterface,
     $this->assertEquals('first@example.org', $paramsA['_accountsync_before']['contact']['email']);
     $this->assertEquals('first@example.org', $paramsB['_accountsync_before']['contact']['email']);
 
-    $this->callAPISuccess('Email', 'create', [
-      'id' => $emailID,
+    $this->updateEmail($emailID, [
       'contact_id' => $contactID,
       'email' => 'second@example.org',
     ]);
@@ -389,18 +435,13 @@ class PostHookChangeDetectionTest extends TestCase implements HeadlessInterface,
    * accountsync_civicrm_post() won't read it.
    */
   public function testPreHookSkipsCaptureWhenPostHookIsSuppressed(): void {
-    $contactID = $this->individualCreate();
-    $email = $this->callAPISuccess('Email', 'create', [
-      'contact_id' => $contactID,
-      'email' => 'first@example.org',
-      'location_type_id' => 'Home',
-      'is_primary' => 1,
-    ]);
+    $contactID = $this->createIndividual();
+    $emailID = $this->createEmail($contactID, 'first@example.org');
 
     \Civi::$statics['data.accountsync.createcontribution']['createnew'] = FALSE;
     try {
-      $params = ['id' => $email['id'], 'contact_id' => $contactID, 'email' => 'second@example.org'];
-      accountsync_civicrm_pre('edit', 'Email', $email['id'], $params);
+      $params = ['id' => $emailID, 'contact_id' => $contactID, 'email' => 'second@example.org'];
+      accountsync_civicrm_pre('edit', 'Email', $emailID, $params);
     }
     finally {
       unset(\Civi::$statics['data.accountsync.createcontribution']);
@@ -421,15 +462,39 @@ class PostHookChangeDetectionTest extends TestCase implements HeadlessInterface,
    *   The created Contribution.
    */
   private function createEligibleContribution(int $contactID, array $overrides = []): array {
-    return $this->callAPISuccess('Contribution', 'create', array_merge([
+    return $this->createTestEntity('Contribution', array_merge($this->getEligibleContributionValues($contactID), $overrides));
+  }
+
+  /**
+   * Values for an eligible contribution.
+   *
+   * @param int $contactID
+   *
+   * @return array
+   */
+  private function getEligibleContributionValues(int $contactID): array {
+    return [
       'contact_id' => $contactID,
-      'financial_type_id' => 'Donation',
-      'contribution_status_id' => 'Completed',
+      'financial_type_id:name' => 'Donation',
+      'contribution_status_id:name' => 'Completed',
       'total_amount' => 100,
       'receive_date' => '2024-01-01 00:00:00',
       'trxn_id' => 'TXN-1',
       'source' => 'Test Source',
-    ], $overrides));
+    ];
+  }
+
+  /**
+   * Update a Contribution with only the given values.
+   *
+   * @param int $contributionID
+   * @param array $values
+   */
+  private function updateContribution(int $contributionID, array $values): void {
+    Contribution::update(FALSE)
+      ->addWhere('id', '=', $contributionID)
+      ->setValues($values)
+      ->execute();
   }
 
   /**
@@ -445,28 +510,30 @@ class PostHookChangeDetectionTest extends TestCase implements HeadlessInterface,
    *   The AccountInvoice id.
    */
   private function createSyncedAccountInvoice(int $contributionID): int {
-    $existing = \Civi\Api4\AccountInvoice::get(FALSE)
+    $existing = AccountInvoice::get(FALSE)
       ->addWhere('contribution_id', '=', $contributionID)
       ->addWhere('connector_id', '=', 0)
       ->addWhere('plugin', '=', 'xero')
       ->execute();
-    $params = [
+    $values = [
       'contribution_id' => $contributionID,
       'plugin' => 'xero',
       'connector_id' => 0,
       'accounts_invoice_id' => 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
-      'accounts_needs_update' => 0,
+      'accounts_needs_update' => FALSE,
     ];
     if ($existing->count() > 0) {
-      $params['id'] = $existing->first()['id'];
+      $values['id'] = $existing->first()['id'];
     }
-    $accountInvoice = $this->callAPISuccess('AccountInvoice', 'create', $params);
-    return (int) $accountInvoice['id'];
+    return (int) AccountInvoice::save(FALSE)
+      ->addRecord($values)
+      ->execute()->single()['id'];
   }
 
   private function getInvoiceAccountsNeedsUpdate(int $accountInvoiceID): int {
-    $accountInvoice = $this->callAPISuccessGetSingle('AccountInvoice', ['id' => $accountInvoiceID]);
-    return (int) $accountInvoice['accounts_needs_update'];
+    return (int) AccountInvoice::get(FALSE)
+      ->addWhere('id', '=', $accountInvoiceID)
+      ->execute()->single()['accounts_needs_update'];
   }
 
   /**
@@ -478,11 +545,11 @@ class PostHookChangeDetectionTest extends TestCase implements HeadlessInterface,
    * the same "flags on every save, not just real changes" defect.
    */
   public function testContributionNoOpResaveDoesNotFlagInvoiceForUpdate(): void {
-    $contactID = $this->individualCreate();
+    $contactID = $this->createIndividual();
     $contribution = $this->createEligibleContribution($contactID);
     $accountInvoiceID = $this->createSyncedAccountInvoice((int) $contribution['id']);
 
-    $this->createEligibleContribution($contactID, ['id' => $contribution['id']]);
+    $this->updateContribution($contribution['id'], $this->getEligibleContributionValues($contactID));
 
     $this->assertEquals(0, $this->getInvoiceAccountsNeedsUpdate($accountInvoiceID));
   }
@@ -499,14 +566,13 @@ class PostHookChangeDetectionTest extends TestCase implements HeadlessInterface,
    * saved record via API instead of trusting $objectRef.
    */
   public function testContributionNoOpResaveOmittingATrackedFieldDoesNotFlagInvoiceForUpdate(): void {
-    $contactID = $this->individualCreate();
+    $contactID = $this->createIndividual();
     $contribution = $this->createEligibleContribution($contactID, ['currency' => 'AUD']);
     $accountInvoiceID = $this->createSyncedAccountInvoice((int) $contribution['id']);
 
     // Deliberately omit currency (and everything else not being asserted
     // on) here - a partial update that doesn't touch it, not a change to it.
-    $this->callAPISuccess('Contribution', 'create', [
-      'id' => $contribution['id'],
+    $this->updateContribution($contribution['id'], [
       'contact_id' => $contactID,
       'total_amount' => 100,
     ]);
@@ -519,11 +585,11 @@ class PostHookChangeDetectionTest extends TestCase implements HeadlessInterface,
    * for update, exactly as before this fix.
    */
   public function testContributionRealChangeFlagsInvoiceForUpdate(): void {
-    $contactID = $this->individualCreate();
+    $contactID = $this->createIndividual();
     $contribution = $this->createEligibleContribution($contactID);
     $accountInvoiceID = $this->createSyncedAccountInvoice((int) $contribution['id']);
 
-    $this->createEligibleContribution($contactID, ['id' => $contribution['id'], 'total_amount' => 150]);
+    $this->updateContribution($contribution['id'], ['total_amount' => 150]);
 
     $this->assertEquals(1, $this->getInvoiceAccountsNeedsUpdate($accountInvoiceID));
   }
@@ -537,15 +603,12 @@ class PostHookChangeDetectionTest extends TestCase implements HeadlessInterface,
    * invoice, leaving the accounts package pointing at the wrong contact.
    */
   public function testContributionContactReassignmentFlagsInvoiceForUpdate(): void {
-    $originalContactID = $this->individualCreate();
-    $newContactID = $this->individualCreate();
+    $originalContactID = $this->createIndividual();
+    $newContactID = $this->createIndividual(['first_name' => 'Betty'], 'individual_1');
     $contribution = $this->createEligibleContribution($originalContactID);
     $accountInvoiceID = $this->createSyncedAccountInvoice((int) $contribution['id']);
 
-    $this->callAPISuccess('Contribution', 'create', [
-      'id' => $contribution['id'],
-      'contact_id' => $newContactID,
-    ]);
+    $this->updateContribution($contribution['id'], ['contact_id' => $newContactID]);
 
     $this->assertEquals(1, $this->getInvoiceAccountsNeedsUpdate($accountInvoiceID));
   }
@@ -556,15 +619,15 @@ class PostHookChangeDetectionTest extends TestCase implements HeadlessInterface,
    * "before" state to compare against), same as before this fix.
    */
   public function testNewContributionCreationStillQueuesInvoice(): void {
-    $contactID = $this->individualCreate();
+    $contactID = $this->createIndividual();
     $contribution = $this->createEligibleContribution($contactID);
 
-    $accountInvoice = $this->callAPISuccessGetSingle('AccountInvoice', [
-      'contribution_id' => $contribution['id'],
-      'plugin' => 'xero',
-    ]);
+    $accountInvoice = AccountInvoice::get(FALSE)
+      ->addWhere('contribution_id', '=', $contribution['id'])
+      ->addWhere('plugin', '=', 'xero')
+      ->execute()->single();
 
-    $this->assertEquals(1, $accountInvoice['accounts_needs_update']);
+    $this->assertTrue($accountInvoice['accounts_needs_update']);
   }
 
   /**
