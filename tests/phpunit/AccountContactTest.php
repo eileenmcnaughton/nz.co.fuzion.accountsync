@@ -62,6 +62,44 @@ class AccountContactTest extends TestCase implements HeadlessInterface, Transact
   }
 
   /**
+   * savesuggestions must only link unlinked rows.
+   *
+   * An already-linked accounts contact whose name matches a different
+   * CiviCRM contact must not be re-pointed at that contact.
+   */
+  public function testSaveSuggestionsDoesNotRelinkLinkedContacts(): void {
+    $linkedContactID = $this->createTestEntity('Contact', [
+      'contact_type' => 'Individual',
+      'first_name' => 'Anthony',
+      'last_name' => 'Anderson',
+    ], 'linked')['id'];
+    $sameNameContactID = $this->createTestEntity('Contact', [
+      'contact_type' => 'Individual',
+      'first_name' => 'Jane',
+      'last_name' => 'Doe',
+    ], 'same_name')['id'];
+    $linkedID = $this->createTestEntity('AccountContact', [
+      'contact_id' => $linkedContactID,
+      'plugin' => 'xero',
+      'accounts_contact_id' => 'linked-xero-id',
+      'accounts_display_name' => 'Jane Doe',
+    ], 'linked')['id'];
+    $unlinkedID = $this->createTestEntity('AccountContact', [
+      'plugin' => 'xero',
+      'accounts_contact_id' => 'unlinked-xero-id',
+      'accounts_display_name' => 'Jane Doe',
+    ], 'unlinked')['id'];
+
+    civicrm_api3('AccountContact', 'savesuggestions', ['suggestion_type' => 'link_contact']);
+
+    $accountContacts = AccountContact::get(FALSE)
+      ->addWhere('id', 'IN', [$linkedID, $unlinkedID])
+      ->execute()->indexBy('id');
+    $this->assertEquals($linkedContactID, $accountContacts[$linkedID]['contact_id']);
+    $this->assertEquals($sameNameContactID, $accountContacts[$unlinkedID]['contact_id']);
+  }
+
+  /**
    * Test the key field metadata derived from schema/AccountContact.entityType.php.
    */
   public function testGetFields(): void {

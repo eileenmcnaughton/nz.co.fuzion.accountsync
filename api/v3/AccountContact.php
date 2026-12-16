@@ -148,7 +148,14 @@ function civicrm_api3_account_contact_savesuggestions($params) {
   $suggestions = civicrm_api3('AccountContact', 'getsuggestions', $getSuggestionsParams)['values'];
   $updated = [];
   foreach ($suggestions as $suggestion) {
-    if ($suggestion['suggestion'] !== 'link_contact') {
+    // Only link rows that are not already linked & are not flagged do-not-sync,
+    // matching the filters the matching UI applies. Otherwise an already-linked
+    // accounts contact could be re-pointed at a different CiviCRM contact with
+    // the same display name.
+    if ($suggestion['suggestion'] !== 'link_contact'
+      || !empty($suggestion['contact_id'])
+      || !empty($suggestion['do_not_sync'])
+    ) {
       continue;
     }
 

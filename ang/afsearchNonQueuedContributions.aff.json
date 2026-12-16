@@ -12,7 +12,7 @@
     "server_route": "civicrm/admin/accountsync/contributionlist",
     "is_public": false,
     "permission": [
-        "access CiviCRM"
+        "administer CiviCRM system"
     ],
     "permission_operator": "AND",
     "redirect": null,
